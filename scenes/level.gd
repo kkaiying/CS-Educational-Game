@@ -65,17 +65,18 @@ func _ready():
 
 	if Game.current_level == 0:
 		play_demo()
+	
+	reset_iris()
 
 func _draw():
 	draw_maze(maze)
 
-	if not anim_route.is_empty():              # mid-replay: the trail so far + the robot's dot
+	if not anim_route.is_empty():              # mid replay: the trail so far + the robot's dot
 		var points := PackedVector2Array()
 		for i in range(anim_step + 1):
 			points.append(grid_to_centre(anim_route[i]))
 		if points.size() > 1:
 			draw_polyline(points, Color.RED, 4.0)
-		draw_circle(points[-1] + bump_offset(), TILE_SIZE / 3.0, Color.WHITE)
 	elif route.size() > 1:                     # replay finished: the real run's route
 		var points := PackedVector2Array()
 		for pos in route:
@@ -122,6 +123,7 @@ func _process(delta: float) -> void:
 	elif not at_end and anim_timer >= step_time(anim_step):
 		anim_timer = 0.0
 		anim_step += 1
+	update_iris()
 	queue_redraw()                                   # every frame, so the bump nudge moves smoothly
 
 func screen_to_grid(screen_pos: Vector2) -> Vector2i:
@@ -235,6 +237,7 @@ func stickers_changed() -> void:
 	route = []
 	anim_route = []                     # stop any replay that's playing
 	replay_queue = []
+	reset_iris()
 	$UI/Screen/SidePanel/ResultLabel.text = "Place stickers, then press Train"
 	update_sticker_counts()
 	queue_redraw()
@@ -260,6 +263,7 @@ func play_next() -> void:
 		anim_route = []
 		$UI/Screen/SidePanel/ResultLabel.text = result_text
 		queue_redraw()
+		$Iris.stop()
 		return
 	var next: Array = replay_queue.pop_front()
 	$UI/Screen/SidePanel/ResultLabel.text = next[0]
@@ -321,3 +325,23 @@ func draw_ground() -> void:
 		for mushroom in maze.stars:
 			$Objects.set_cell(mushroom, 2, Vector2i(6, 0)) # extra rewards in l7
 			
+func update_iris() -> void:
+	if anim_route.is_empty():     # replay just ended: nothing to follow, leave her where she is
+		return
+	$Iris.position = grid_to_centre(anim_route[anim_step]) + bump_offset()
+	if anim_step > 0:
+		$Iris.play(walk_animation(anim_moves[anim_step - 1]))
+
+func walk_animation(dir: Vector2i) -> String:
+	match dir:
+		Vector2i.UP:
+			return "walk_up"
+		Vector2i.LEFT: 
+			return "walk_left"
+		Vector2i.RIGHT:
+			return "walk_right"
+	return "walk_down"
+
+func reset_iris() -> void:
+	$Iris.stop()
+	$Iris.position = grid_to_centre(maze.start)
