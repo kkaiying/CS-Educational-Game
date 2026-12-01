@@ -4,16 +4,21 @@ var maze: Maze
 var settings: LevelSettings
 var route: Array = []
 var selected_sticker := ""
-var replay_queue: Array = []     # [name, route, moves] still to play
+var replay_queue: Array = []     # [name, route, moves, knowledge] still to play
+var shown_knowledge: Dictionary = {}   # the score table the map is showing right now (empty = no map)
+var real_run_moves: Dictionary = {}    # square → the move she makes from it in the real run (so its arrow matches what she does)
+var showing_real_run := false          # true while the real run is being shown (or after it finishes)
 var anim_route: Array = []       # the route being animated right now
 var anim_moves: Array = []       # the direction tried on each step of it (to show bumps)
 var anim_step := 0               # which square of it robot is on
 var anim_timer := 0.0
-var result_text := ""            # shown once the replay finishes
-const STEP_TIME := 0.05
-const BUMP_TIME := 0.25          # a bump is shown slower than a normal step so it can be seen
-const PAUSE_TIME := 0.8          # seconds to hold the finished route before the next one
+var result_text := ""
+const STEP_TIME := 0.20
+const BUMP_TIME := 0.25
+const PAUSE_TIME := 0.8
 const MOVE_STEPS := {"U": Vector2i.UP, "D": Vector2i.DOWN, "L": Vector2i.LEFT, "R": Vector2i.RIGHT}
+@export var reward_colour = Color(0.4, 0.6, 0.3, 0.8)
+const STICKER_FONT := preload("res://assets/Sprout Lands - UI Pack - Basic pack/fonts/pixelFont-7-8x14-sproutLands.ttf")
 
 @onready var reward_button: Button = $UI/Screen/SidePanel/RewardButton
 @onready var penalty_button: Button = $UI/Screen/SidePanel/PenaltyButton
@@ -54,7 +59,13 @@ func _ready():
 		7:
 			maze = Level7.create_maze()
 			settings = Level7.create_settings()
-	
+		8:
+			maze = TutorialTest.create_maze()
+			settings = TutorialTest.create_settings()
+		9:
+			maze = Challenge1.create_maze()
+			settings = Challenge1.create_settings()
+
 	draw_ground()
 
 	$UI/Screen/SidePanel/BackButton.pressed.connect(Game.go_to_home)
@@ -63,12 +74,16 @@ func _ready():
 	setup_sticker_buttons()
 	setup_settings()
 
-	if Game.current_level == 0:
-		play_demo()
-	
 	reset_iris()
 
+	if Game.current_level == 0:
+		play_demo()
+	elif Game.current_level == 8:          # test tutorial: a real training, made repeatable by the seed
+		seed(TutorialTest.SEED)
+		train(TutorialTest.KEEP)
+
 func _draw():
+	draw_knowledge()        # map first, so markers, route and Iris are drawn on top of it
 	draw_maze(maze)
 
 	if not anim_route.is_empty():              # mid replay: the trail so far + the robot's dot
@@ -94,11 +109,15 @@ func draw_maze(maze: Maze) -> void:
 				draw_rect(Rect2(OFFSET_X + x * TILE_SPACE, OFFSET_Y + y * TILE_SPACE, TILE_SIZE, TILE_SIZE), colour)
 
 			if maze.stickers.has(pos):
-				var centre := corner + Vector2(TILE_SIZE / 2.0, TILE_SIZE / 2.0)
-				var sticker_colour := Color.BLUE
-				if maze.stickers[pos] < 0:
-					sticker_colour = Color.ORANGE
-				draw_circle(centre, TILE_SIZE / 4.0, sticker_colour)
+				var value: float = maze.stickers[pos]
+				if value > 0:
+					draw_rect(Rect2(corner, Vector2(TILE_SIZE, TILE_SIZE)), reward_colour)
+					draw_string(STICKER_FONT, corner + Vector2(0, TILE_SIZE * 0.65), "%+d" % int(value), HORIZONTAL_ALIGNMENT_CENTER, TILE_SIZE, 16, Color.WHITE)
+				else: 
+					var centre := corner + Vector2(TILE_SIZE / 2.0, TILE_SIZE / 2.0)
+					draw_circle(centre, TILE_SIZE / 4.0, Color.ORANGE)
+				
+
 			if maze.one_time_stickers.has(pos):
 				var centre := corner + Vector2(TILE_SIZE / 2.0, TILE_SIZE / 2.0)
 				draw_circle(centre, TILE_SIZE / 4.0, Color.WHITE)
@@ -131,7 +150,8 @@ func screen_to_grid(screen_pos: Vector2) -> Vector2i:
 	var y := floori((screen_pos.y - OFFSET_Y) / TILE_SPACE)
 	return Vector2i(x, y)
 
-func train() -> void:
+# keep = practice runs to show before the real run (the Train button passes none)
+func train(keep: Array = []) -> void:
 	# copy the player's choices into the settings (locked ones keep the level's own value)
 	if "patience" in settings.unlocked:
 		settings.patience = patience_slider.get_value()
@@ -152,7 +172,7 @@ func train() -> void:
 
 	print("Training start")
 	var start_time := Time.get_ticks_msec()
-	trainer.train(settings.episodes, settings.max_steps)
+	trainer.train(settings.episodes, settings.max_steps, keep, not keep.is_empty())   # print run lengths only when choosing runs to show
 	print("Training complete in ", Time.get_ticks_msec() - start_time, "ms")
 
 	print("Evaluation run")
@@ -237,6 +257,9 @@ func stickers_changed() -> void:
 	route = []
 	anim_route = []                     # stop any replay that's playing
 	replay_queue = []
+	shown_knowledge = {}                # her old knowledge doesn't apply to the new stickers
+	real_run_moves = {}
+	showing_real_run = false
 	reset_iris()
 	$UI/Screen/SidePanel/ResultLabel.text = "Place stickers, then press Train"
 	update_sticker_counts()
@@ -254,8 +277,15 @@ func setup_settings() -> void:
 func start_replay(trainer: Trainer) -> void:
 	replay_queue = []
 	for run in trainer.practice_routes:
-		replay_queue.append(["Practice run %d" % run, trainer.practice_routes[run], trainer.practice_moves[run]])
-	replay_queue.append(["Real run", route, trainer.last_moves])
+		replay_queue.append(["Practice run %d" % run, trainer.practice_routes[run], trainer.practice_moves[run], trainer.practice_knowledge[run]])
+	replay_queue.append(["Real run", route, trainer.last_moves, trainer.agent.q_table])   # real run: everything she learned
+
+	# the real run is already recorded, so note the move she makes from each square
+	# (first visit only, in case she loops) for the map's arrows
+	real_run_moves = {}
+	for i in range(trainer.last_moves.size()):
+		if not real_run_moves.has(route[i]):
+			real_run_moves[route[i]] = Vector2(trainer.last_moves[i])
 	play_next()
 
 func play_next() -> void:
@@ -269,6 +299,8 @@ func play_next() -> void:
 	$UI/Screen/SidePanel/ResultLabel.text = next[0]
 	anim_route = next[1]
 	anim_moves = next[2]
+	shown_knowledge = next[3] if next.size() > 3 else {}   # the old tutorial demo has no knowledge to show
+	showing_real_run = next[0] == "Real run"
 	anim_step = 0
 	anim_timer = 0.0
 
@@ -345,3 +377,49 @@ func walk_animation(dir: Vector2i) -> String:
 func reset_iris() -> void:
 	$Iris.stop()
 	$Iris.position = grid_to_centre(maze.start)
+
+# map of what Iris has learned
+
+@export var map_good_colour := Color(1.0, 0.95, 0.5)
+const MAP_BAD_COLOUR := Color(0.8, 0.2, 0.2)
+const ARROW_COLOUR := Color(1, 1, 1, 0.85)
+const DIRECTION_VECTORS := [Vector2.UP, Vector2.RIGHT, Vector2.DOWN, Vector2.LEFT]   # same order as her scores: N, E, S, W
+
+# for every square: a tint for how good she thinks it is, and an arrow for the move she'd make
+func draw_knowledge() -> void:
+	if Game.current_level != 8 or shown_knowledge.is_empty():
+		return
+	for x in range(maze.width):
+		for y in range(maze.height):
+			var state := Vector3i(x, y, 0)
+			if not shown_knowledge.has(state):
+				continue
+			var scores: Array = shown_knowledge[state]
+			var best: float = scores.max()
+			if best == scores.min():
+				continue                                    # all 4 scores equal: no preferred move yet
+
+			# tint: stronger the better (or worse) she thinks this square is, compared to one green marker
+			var strength: float = clamp(best / settings.reward_sticker_value, -1.0, 1.0)
+			var tint := map_good_colour if strength > 0 else MAP_BAD_COLOUR
+			tint.a = abs(strength) * 0.6                    # at most 60% so the grass still shows
+			var corner := Vector2(OFFSET_X + x * TILE_SPACE, OFFSET_Y + y * TILE_SPACE)
+			draw_rect(Rect2(corner, Vector2(TILE_SIZE, TILE_SIZE)), tint)
+
+			# arrow towards her best move
+			# one arrow: in the real run, squares she walks over show the move she actually makes
+			# (if two moves are equally good she picks either, so the first best move might not match)
+			var pos := Vector2i(x, y)
+			var arrow_dir: Vector2 = DIRECTION_VECTORS[scores.find(best)]
+			if showing_real_run and real_run_moves.has(pos):
+				arrow_dir = real_run_moves[pos]
+			draw_arrow(grid_to_centre(pos), arrow_dir)
+
+# a short line with a triangle head, centred on the square
+func draw_arrow(centre: Vector2, dir: Vector2) -> void:
+	var length := TILE_SIZE * 0.3
+	var side := dir.orthogonal() * TILE_SIZE * 0.12   # sideways, for the width of the head
+	var tip := centre + dir * length
+	var head_base := centre + dir * length * 0.3
+	draw_line(centre - dir * length, head_base, ARROW_COLOUR, 3.0)
+	draw_colored_polygon(PackedVector2Array([tip, head_base + side, head_base - side]), ARROW_COLOUR)

@@ -142,6 +142,7 @@ animations = [{
 
 [node name="Level" type="Node2D" unique_id=1125532875]
 script = ExtResource("1_2q6dc")
+map_good_colour = Color(0.2364937, 0.49323255, 0.910291, 1)
 
 [node name="UI" type="CanvasLayer" parent="." unique_id=101036401]
 

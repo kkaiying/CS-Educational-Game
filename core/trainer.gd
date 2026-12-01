@@ -8,6 +8,7 @@ var stuck_reason: String = ""
 var settings: LevelSettings
 var practice_routes: Dictionary = {}
 var practice_moves: Dictionary = {}     # practice run number → its moves, kept for the replay
+var practice_knowledge: Dictionary = {} # practice run number → copy of her score table just BEFORE that run (for the map)
 var last_moves: Array = []              # the direction tried on each step of the latest run, so the replay can show bumps
 
 const STUCK_VISITS := 10
@@ -52,10 +53,16 @@ func run_one_episode(max_steps: int) -> Array:
 	return route
 
 
-func train(episodes: int, max_steps: int) -> void:
-	var keep := []
+# keep = which practice runs to save for the replay (none by default)
+# log_lengths = print how many steps each practice run took, to help pick which runs to keep
+func train(episodes: int, max_steps: int, keep: Array = [], log_lengths := false) -> void:
 	for e in range(1, episodes + 1):
+		if e in keep:
+			practice_knowledge[e] = agent.q_table.duplicate(true)   # true = deep copy, so later learning doesn't change it
 		var practice_route := run_one_episode(max_steps)
+		if log_lengths:
+			var reached := "reached harvest" if maze.is_finish(practice_route.back()) else "did NOT reach harvest"
+			print("practice run %d: %d steps, %s" % [e, practice_route.size() - 1, reached])
 		if e in keep:
 			practice_routes[e] = practice_route
 			practice_moves[e] = last_moves

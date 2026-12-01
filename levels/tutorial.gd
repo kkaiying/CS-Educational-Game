@@ -6,6 +6,7 @@ static func create_maze() -> Maze:
 	maze.finish = Vector2i(4,0)
 	maze.width = 5
 	maze.height = 5
+	maze.stickers[maze.finish] = 10.0
 	return maze
 
 static func create_settings() -> LevelSettings:
