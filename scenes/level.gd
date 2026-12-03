@@ -65,6 +65,9 @@ func _ready():
 		9:
 			maze = Challenge1.create_maze()
 			settings = Challenge1.create_settings()
+		10:
+			maze = Challenge2.create_maze()
+			settings = Challenge2.create_settings()
 
 	draw_ground()
 
